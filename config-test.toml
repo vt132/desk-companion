@@ -1,0 +1,17 @@
+# Short timers for testing, used by start-test.bat. Only the differences from the normal settings are listed.
+# Decisions here rest on less evidence, so expect more mistakes than with the normal timers.
+
+idle_start = 5           # normally 10
+lock_idle = 20           # normally 60
+window = 12              # normally 30
+countdown = 5            # normally 10
+still_window = 10        # normally 20
+settled_after = 30       # normally 120
+settled_every = 10       # normally 20
+blind_after = 20         # normally 60
+blind_retry = 15         # normally 60
+blind_retry_max = 30     # normally 300
+max_lost = 15            # normally 30
+vanish_grace = 2         # normally 5
+owner_window = 10        # normally 15
+false_alarm_after = 5    # normally 15

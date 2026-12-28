@@ -1,0 +1,19 @@
+# Logs, recordings and samples of whoever uses the app
+data/
+
+# Demo videos show the user and the room
+*.mp4
+
+# Downloaded separately, see the README
+models/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Editors and Windows
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

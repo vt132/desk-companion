@@ -1,0 +1,12 @@
+# Added to the ml environment for desk-companion (openvino, opencv-python, numpy and pillow were already there)
+pystray==0.19.5
+six==1.17.0
+winrt-runtime==4.2.1
+winrt-Windows.Devices.Enumeration==4!10.0.28000.3231
+winrt-Windows.Foundation==4!10.0.28000.3231
+winrt-Windows.Foundation.Collections==4!10.0.28000.3231
+winrt-Windows.Graphics.Imaging==4!10.0.28000.3231
+winrt-Windows.Media.Capture==4!10.0.28000.3231
+winrt-Windows.Media.Capture.Frames==4!10.0.28000.3231
+winrt-Windows.Media.MediaProperties==4!10.0.28000.3231
+winrt-Windows.Storage.Streams==4!10.0.28000.3231

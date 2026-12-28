@@ -1,0 +1,46 @@
+# Desk companion settings. Restart the app after changing them. Times are in seconds.
+
+camera = "auto"          # auto (normal camera, infrared when dark), colour or infrared
+dark_below = 45          # average brightness (0-255) of the normal camera that counts as dark
+
+idle_start = 10          # no input for this long: camera turns on
+lock_idle = 60           # never "would lock" before this much idle time
+looks_per_second = 3.0
+window = 30              # voting window
+gone_share = 0.8         # share of looks in the window that must say "gone"
+countdown = 10           # last chance before a "would lock" is logged
+
+settled_after = 120      # clearly there for this long: camera only checks now and then
+settled_every = 20       # time between those checks
+settled_looks = 4        # looks per check
+blind_after = 60         # can't tell for this long: stop the camera and retry later
+blind_retry = 60         # first retry; doubles up to blind_retry_max
+blind_retry_max = 300
+
+# Detection and tracking
+# From two daytime calibrations on 2026-12-27 with YOLOX-s: you scored 0.70 or more, an empty chair or jacket 0.48 or less.
+high_score = 0.6         # a clear person
+low_score = 0.55         # still used, but only to continue an existing track (keep above a jacket's score)
+weak_score = 0.55        # an unexplained weak person means "can't tell", not "gone"
+still_motion = 2.5       # percent; anything moving less than this is motionless
+still_window = 20        # measured over this long
+# Something motionless is judged by comparing it with the samples from "Learn me":
+# (measured on 2026-12-27 with fixed samples: a jacket up to 0.52, you reading 0.64 or more)
+looks_like_you = 0.62    # this similar or more: it's you, sitting still
+looks_different = 0.58   # less similar than this: an object, such as a jacket. In between: can't tell
+min_iou = 0.2            # overlap needed to be the same person as in the last look
+max_lost = 30            # forget a track after this long
+vanish_grace = 5         # vanished mid-frame: probably a missed detection for this long
+empty_drop = 9           # empty looks in a row before old tracks are dropped
+owner_window = 15        # whoever is seen this soon after your last input is taken to be you
+
+# Retrieval (only used for motionless things, see above)
+samples = "fixed"        # fixed: only from "Learn me". self-learning: legacy, collects them by itself
+gallery_size = 20
+
+false_alarm_after = 15   # input this soon after a "would lock" is probably a false alarm
+keep_logs_days = 30
+
+# Debug recording (saves pictures, started by hand from the tray menu)
+debug_minutes = 30       # stops by itself after this long
+keep_debug_days = 3      # recordings are deleted after this
