@@ -15,3 +15,4 @@ max_lost = 15            # normally 30
 vanish_grace = 2         # normally 5
 owner_window = 10        # normally 15
 false_alarm_after = 5    # normally 15
+save_logs = true         # normally false

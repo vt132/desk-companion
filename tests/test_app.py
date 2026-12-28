@@ -1,10 +1,11 @@
 """Process supervision, logs and report, using a fake camera process."""
 import json
+import os
 import sys
 import tempfile
 import time
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -12,6 +13,7 @@ sys.path.insert(0, str(HERE.parent))
 import app
 import debug_video
 import report
+from settings import Settings
 from worker import Worker
 
 
@@ -151,10 +153,42 @@ class Files(unittest.TestCase):
             old = folder / f"events-{date.today() - timedelta(days=31)}.jsonl"
             recent = folder / f"events-{date.today() - timedelta(days=29)}.jsonl"
             other = folder / "events-notes.jsonl"
-            for path in (old, recent, other):
+            for path in (old, recent, other, folder / "report.txt"):
                 path.write_text("")
-            app.EventLog(folder, 30)({"event": "started"})
-            self.assertEqual([p.exists() for p in (old, recent, other)], [False, True, True])
+            app.clean(folder, Settings())
+            self.assertEqual([p.exists() for p in (old, recent, other, folder / "report.txt")], [False, True, True, True])
+            os.utime(folder / "report.txt", (0, 0))
+            app.clean(folder, Settings())
+            self.assertFalse((folder / "report.txt").exists())
+
+    def test_both_modes_are_cleaned_whichever_runs(self):
+        for mode in ("", "test"):
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                old = [root / part / "debug" / "2020-01-01_120000" for part in ("", "test")]
+                new = [root / part / "debug" / f"{datetime.now():%Y-%m-%d_%H%M%S}" for part in ("", "test")]
+                for path in old + new:
+                    path.mkdir(parents=True)
+                app.clean(root / mode, Settings(), root)
+                self.assertEqual([p.exists() for p in old + new], [False, False, True, True])
+
+    def test_another_folder_leaves_the_usual_ones_alone(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "data"
+            old = root / "debug" / "2020-01-01_120000"
+            old.mkdir(parents=True)
+            app.clean(Path(folder) / "elsewhere", Settings(), root)
+            self.assertTrue(old.exists())
+
+    def test_logs_are_only_saved_in_test_mode(self):
+        for test, expected in ((False, []), (True, [f"events-{date.today()}.jsonl"])):
+            with tempfile.TemporaryDirectory() as folder:
+                companion = app.Companion(Path(folder), test=test)
+                companion.record({"event": "started"})
+                self.assertEqual([p.name for p in Path(folder).iterdir()], expected)
+                shown = [i.text for i in companion.icon.menu.items if i.visible]
+                for name in ("That was wrong", "It missed me leaving", "Today's report"):
+                    self.assertEqual(name in shown, test)
 
     def test_report(self):
         events = [{"event": "would_lock", "time": "2026-12-27T10:00:00.000", "gone_share": 0.97, "exit": "edge",

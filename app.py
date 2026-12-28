@@ -1,6 +1,6 @@
-"""Desk companion, version 1: watches whether you're at the desk and logs when it WOULD have locked.
+"""Desk companion, version 1: watches whether you're at the desk and shows when it WOULD have locked.
 
-It never locks the PC. There is no locking code in this version.
+It never locks the PC. There is no locking code in this version. Logs are only saved in test mode, see save_logs.
 """
 import argparse
 import ctypes
@@ -29,13 +29,14 @@ from settings import ROOT, load
 from worker import Worker
 
 RUN_KEY, RUN_NAME = r"Software\Microsoft\Windows\CurrentVersion\Run", "DeskCompanion"
+KEEP_TRACE_DAYS = 7
 LOOKS = {  # state: (colour, text)
     "ACTIVE": ("#3fb950", "You're here (camera off)"),
     "WATCHING": ("#58a6ff", "Idle, watching (camera on)"),
     "SETTLED": ("#3fb950", "You're here, checking now and then"),
     "CHECKING": ("#d29922", "Not sure you're there (camera on)"),
-    "COUNTDOWN": ("#f85149", "About to log a lock"),
-    "AWAY": ("#a371f7", "You're away (camera off)"),
+    "COUNTDOWN": ("#f85149", "Nobody there, about to decide you left"),
+    "AWAY": ("#a371f7", "You're away, would have locked (camera off)"),
     "BLIND": ("#8b949e", "Can't tell, will retry"),
     "PAUSED": ("#6e7681", "Paused"),
     "LOCKED": ("#6e7681", "Windows is locked"),
@@ -68,28 +69,39 @@ def set_autostart(enabled):
 
 # ---------------------------------------------------------------- event log
 class EventLog:
-    def __init__(self, folder, keep_days, name="events"):
-        self.folder, self.keep_days, self.name, self.day = Path(folder), keep_days, name, None
+    def __init__(self, folder, name="events", on=True):
+        self.folder, self.name, self.on = Path(folder), name, on
         self.lock = threading.Lock()
 
     def __call__(self, event):
+        if not self.on:
+            return
         now = datetime.now()
-        with self.lock:
-            if now.date() != self.day:
-                self.day = now.date()
-                self._clean()
-            line = json.dumps({"time": now.isoformat(timespec="milliseconds"), **event})
-            with open(self.folder / f"{self.name}-{self.day}.jsonl", "a", encoding="utf-8") as f:
-                f.write(line + "\n")
+        line = json.dumps({"time": now.isoformat(timespec="milliseconds"), **event})
+        with self.lock, open(self.folder / f"{self.name}-{now.date()}.jsonl", "a", encoding="utf-8") as f:
+            f.write(line + "\n")
 
-    def _clean(self):
-        oldest = self.day - timedelta(days=self.keep_days)
-        for path in self.folder.glob(f"{self.name}-*.jsonl"):
+    @staticmethod
+    def delete(folder, name, older_than_days):
+        oldest = date.today() - timedelta(days=older_than_days)
+        for path in Path(folder).glob(f"{name}-*.jsonl"):
             try:
-                if date.fromisoformat(path.stem[len(self.name) + 1:]) < oldest:
+                if date.fromisoformat(path.stem[len(name) + 1:]) < oldest:
                     path.unlink()
             except ValueError:
                 pass  # not one of ours
+
+
+def clean(data, settings, root=ROOT / "data"):
+    """Delete old logs and recordings, of normal use and test mode alike."""
+    folders = (root, root / "test") if data in (root, root / "test") else (data,)
+    for folder in folders:
+        EventLog.delete(folder, "events", settings.keep_logs_days)
+        EventLog.delete(folder, "trace", KEEP_TRACE_DAYS)
+        DebugRecording.delete(folder / "debug", settings.keep_debug_days)
+        summary = folder / "report.txt"  # written by "Today's report"
+        if summary.exists() and time.time() - summary.stat().st_mtime > 86400 * settings.keep_logs_days:
+            summary.unlink()
 
 
 # ---------------------------------------------------------------- debug recording
@@ -127,8 +139,8 @@ class Companion:
     def __init__(self, data, run_for=None, test=False):
         self.settings = load(ROOT / ("config-test.toml" if test else "config.toml"))
         self.data, self.run_for, self.test = data, run_for, test
-        self.log = EventLog(data, self.settings.keep_logs_days)
-        self.trace = EventLog(data, 7, "trace")  # numbers for every look, to explain mistakes
+        self.log = EventLog(data, on=self.settings.save_logs)
+        self.trace = EventLog(data, "trace", on=self.settings.save_logs)  # numbers for every look, to explain mistakes
         self.engine = Engine(self.settings, self.record)
         python = Path(sys.executable).with_name("python.exe")
         self.worker = Worker([str(python), str(ROOT / "watcher.py"), str(self.settings.looks_per_second),
@@ -139,7 +151,7 @@ class Companion:
         self.debug = None
         self.filming = None  # the footage.py process during a demo recording
         self.debug_root = data / "debug"
-        DebugRecording.delete(self.debug_root, self.settings.keep_debug_days)
+        self.cleaned = None  # the day old files were last deleted
         self.pause_until = 0.0
         self.last_decision = None
         self.stopping = threading.Event()
@@ -170,8 +182,8 @@ class Companion:
     def loop(self, icon):
         icon.visible = True
         self.record({"event": "started"})
-        if self.fixed_samples:
-            self.tell("Choose Learn me in the menu, so that I can tell you from a jacket.")
+        self.tell("I don't lock your PC yet, so keep Windows' own lock timer on."
+                  + (" Choose Learn me in the menu, so that I can tell you from a jacket." if self.fixed_samples else ""))
         started = last = time.monotonic()
         try:
             while not self.stopping.is_set():
@@ -198,6 +210,9 @@ class Companion:
     def step(self, now, woke):
         while not self.jobs.empty():
             self.jobs.get()()
+        if self.cleaned != date.today() and self.debug is None:
+            self.cleaned = date.today()
+            clean(self.data, self.settings)
         if self.debug and datetime.now() >= self.debug.ends:
             self.stop_debug()
         self.worker.record_to = self.debug.folder if self.debug else None
@@ -275,16 +290,17 @@ class Companion:
         return menu(
             item(lambda _: self.status(), None, enabled=False),
             item(lambda _: self.runs_on(), None, enabled=False),
-            item("Log only, never locks" + (" - TEST TIMERS" if self.test else ""), None, enabled=False),
+            item("Still in testing: doesn't lock your PC" + (" - TEST TIMERS" if self.test else ""), None, enabled=False),
             menu.SEPARATOR,
             item("Pause", menu(item("30 minutes", lambda: self.pause(minutes=30)),
                                item("1 hour", lambda: self.pause(minutes=60)),
                                item("Until tomorrow (6:00)", lambda: self.pause()))),
             item("Resume", self.resume, enabled=lambda _: time.time() < self.pause_until),
             menu.SEPARATOR,
-            item("That was wrong", lambda: self.mark("wrong"), enabled=lambda _: self.last_decision is not None),
-            item("It missed me leaving", lambda: self.mark("missed")),
-            item("Today's report", self.open_report),
+            item("That was wrong", lambda: self.mark("wrong"), visible=self.settings.save_logs,
+                 enabled=lambda _: self.last_decision is not None),
+            item("It missed me leaving", lambda: self.mark("missed"), visible=self.settings.save_logs),
+            item("Today's report", self.open_report, visible=self.settings.save_logs),
             item("Debug recording", menu(
                 item(f"Start (saves video, max {self.settings.debug_minutes:g} min)", lambda: self.jobs.put(self.start_debug),
                      enabled=lambda _: self.debug is None),
@@ -331,7 +347,6 @@ class Companion:
 
     def start_debug(self):
         if self.debug is None:
-            DebugRecording.delete(self.debug_root, self.settings.keep_debug_days)
             self.debug = DebugRecording(self.debug_root, self.settings.debug_minutes)
             self.record({"event": "debug_started", "folder": self.debug.folder.name})
 
@@ -389,7 +404,7 @@ class Companion:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--test", action="store_true", help="short timers, logs in data/test")
-    parser.add_argument("--data", type=Path, help="folder for logs")
+    parser.add_argument("--data", type=Path, help="folder for logs and recordings")
     parser.add_argument("--run-for", type=float, help="exit after this many seconds (for testing)")
     args = parser.parse_args()
     args.data = args.data or (ROOT / "data" / "test" if args.test else ROOT / "data")

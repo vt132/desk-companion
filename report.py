@@ -1,4 +1,7 @@
-"""A plain-text summary of one day of logs. Run: python report.py [YYYY-MM-DD]"""
+"""A plain-text summary of one day of logs. Run: python report.py [YYYY-MM-DD] [--test]
+
+--test reads the logs of test mode, the only mode that saves them unless save_logs is on.
+"""
 import json
 import sys
 from collections import Counter
@@ -77,5 +80,6 @@ def build(day, events):
 
 
 if __name__ == "__main__":
-    chosen = sys.argv[1] if len(sys.argv) > 1 else date.today().isoformat()
-    print(build(chosen, read(chosen)))
+    test = "--test" in sys.argv
+    chosen = next((a for a in sys.argv[1:] if a != "--test"), date.today().isoformat())
+    print(build(chosen, read(chosen, DATA / "test" if test else DATA)))

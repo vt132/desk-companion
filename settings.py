@@ -38,6 +38,7 @@ class Settings:
     samples: str = "fixed"
     gallery_size: int = 20
     false_alarm_after: float = 15
+    save_logs: bool = False
     keep_logs_days: int = 30
     debug_minutes: float = 30
     keep_debug_days: int = 3

@@ -9,7 +9,7 @@ lock_idle = 60           # never "would lock" before this much idle time
 looks_per_second = 3.0   # at most; slower hardware gets fewer, the CPU never more than 2
 window = 30              # voting window
 gone_share = 0.8         # share of looks in the window that must say "gone"
-countdown = 10           # last chance before a "would lock" is logged
+countdown = 10           # last chance before it decides you're gone
 
 settled_after = 120      # clearly there for this long: camera only checks now and then
 settled_every = 20       # time between those checks
@@ -40,6 +40,9 @@ samples = "fixed"        # fixed: only from "Learn me". self-learning: legacy, c
 gallery_size = 20
 
 false_alarm_after = 15   # input this soon after a "would lock" is probably a false alarm
+
+# Logs: when you were at your desk and what it decided. Test mode always saves them, in data/test.
+save_logs = false        # true: save them in normal use too, to see how well it does over days
 keep_logs_days = 30
 
 # Debug recording (saves pictures, started by hand from the tray menu)
