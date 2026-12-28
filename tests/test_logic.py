@@ -329,12 +329,13 @@ class LegacyClothes(unittest.TestCase):
 
     def test_pictures_of_hanging_up_a_jacket_are_set_aside(self):
         desk = self.used_to_you()
-        before = desk.engine.gallery.score(face(9))
+        likeness = lambda: sum(desk.engine.gallery.score(face(9)) for _ in range(20)) / 20  # one face is too noisy
+        before = likeness()
         mixed = [[(a + b) / 2 ** 0.5 for a, b in zip(face(7), face(9))] for _ in range(4)]
         self.assertEqual(desk.engine.gallery.confirm(mixed), (0, 4))
         self.assertEqual(max(sum(x * y for x, y in zip(face(9), e)) for e in desk.engine.gallery.examples) < 0.5, True)
         desk.engine.gallery.confirm([face(1)])  # you're back to normal: forget them
-        self.assertAlmostEqual(desk.engine.gallery.score(face(9)), before, delta=0.15)
+        self.assertAlmostEqual(likeness(), before, delta=0.15)
 
     def test_new_clothes_then_reading_motionless(self):
         for settings in (Settings(), TestMode.settings):
