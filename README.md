@@ -1,18 +1,46 @@
 # Desk companion
 
-A small Windows tray app that uses your webcam to notice when you've left your desk.
+A Windows tray app that uses your webcam to work out whether you're still at your desk. The vision models run locally, on the NPU if your laptop has one.
 
 ![Demo](demo/desk-companion-demo.gif)
 
-I wanted something useful to run on my laptop's NPU, and Windows' lock timer always annoyed me. Set it short and it locks while you're reading. Set it long and your laptop sits open while you're out getting coffee. This app takes a look first.
+Windows locks on a timer. Set it short and it locks while you're reading. Set it long and the laptop sits open while you're out getting coffee. I wanted something that takes a look first, and a good reason to use my laptop's NPU.
 
-When you stop typing for 10 seconds, the camera turns on and checks if you're still there. If you are, it leaves you alone. If the chair stays empty for about a minute, it decides you're gone.
+When there's been no input for 10 seconds, the camera turns on and takes about 3 looks per second. If you're there, nothing happens. If the chair stays empty until you've been idle for 60 seconds, a 10-second countdown starts, and then the app logs a `would_lock` event. That's as far as it goes for now. I want to see it get this right for a while before I let it lock anything.
 
-For now it only writes "would have locked" to a log. I want to see it get this right for a while before I let it lock anything.
+## How it works
+
+Each look runs through a short pipeline:
+
+1. **YOLOX-s** (640×640) finds people in the picture.
+2. A small **ByteTrack-style tracker** follows them from look to look. The largest person in view just after your last input is taken to be you.
+3. **Motion** inside each box is measured over the last 20 seconds. Anything that varies by 2.5% or more is a person.
+4. Something motionless is either you reading or your jacket on the chair. **DINOv2-small** turns it into an embedding, which is compared with samples of you by cosine similarity.
+5. The look becomes a vote: `here`, `unconfirmed`, `unknown`, `gone` or `object`.
+
+A state machine collects the votes. It takes at least 80% "nobody" votes over 30 seconds to start the countdown, and the same again during it. When the app can't tell, it votes `unknown`, which never leads to a lock. Once you've clearly been there for 2 minutes, the camera only comes on for 4 looks every 20 seconds.
+
+The tray app and the camera run in separate processes. If the camera or a driver hangs, the tray app kills that process and starts a new one.
+
+[docs/how-it-works.md](docs/how-it-works.md) has the full state table, the measurements and the reasons behind the design.
+
+## Hardware
+
+You need Windows 11, Python 3.12 and a webcam. The app tries the NPU first, then Intel integrated graphics, then the CPU. Each one has to load both models and pass a short test before it's used, and if a driver crashes, the app moves on to the next.
+
+This is what I get on a Core Ultra 7 265HX:
+
+| Runs on | Time per look | Looks per second |
+|---|---|---|
+| NPU | 41 ms | 3 |
+| Integrated graphics | 43 ms | 3 |
+| CPU, 4 threads | 142 ms | 2 |
+
+On slower hardware the app takes fewer looks, down to 1 per second, and adjusts its voting to match. The CPU is capped at 2 to keep heat and battery use down.
+
+Intel Core chips from the 11th to the 14th generation have no NPU, so they use integrated graphics, or the CPU on models without any. AMD processors use the CPU. I've only been able to run it on my own laptop, so if you try it on something else, I'd like to hear what `check.py` says.
 
 ## Install
-
-You need Windows 11, Python 3.12, a webcam and an Intel Core Ultra laptop (for the NPU).
 
 Clone or download the project, open PowerShell in the folder and run:
 
@@ -26,82 +54,79 @@ mkdir models -Force
 curl.exe -L -o models\yolox_s.onnx https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx
 curl.exe -L -o models\dinov2_small.onnx https://huggingface.co/onnx-community/dinov2-small/resolve/main/onnx/model.onnx
 
+python check.py
 pythonw app.py
 ```
 
-The camera is slow to start the first time, while the models get compiled for your NPU.
-
-If you don't have an NPU, try changing `device="NPU"` to `device="CPU"` in `watcher.py`. I haven't tested the whole app that way.
+`check.py` lists the devices OpenVINO finds, times the models on each one and tries your cameras. It saves no pictures. The first run compiles the models, which can take a minute.
 
 ## Use
 
-Look for the little person in your tray. Right-click it, choose **Learn me**, and use your laptop normally for 20 seconds. Move around a bit and make sure you're the only one in view.
+Right-click the little person in the tray, choose **Learn me**, and use your laptop normally for 20 seconds. Move around a bit and make sure you're alone in view. This collects up to 20 embeddings of you, kept in memory only. Do it once a day, and again after a restart or a change of clothes.
 
-That's it. Do this once a day, and again if you restart the app or change clothes. It helps the app tell you apart from a jacket hanging on your chair.
+| Icon | State |
+|---|---|
+| Green | You're here |
+| Blue | No input, camera is looking |
+| Yellow | Not sure you're there |
+| Red | Nobody there, counting down |
+| Purple | Away, it would have locked |
+| Grey | Paused, locked, or it can't tell |
 
-The icon changes colour as it goes:
-
-- Green: you're here
-- Blue: you stopped typing, so it's looking
-- Yellow: it's not sure
-- Red: nobody's there, counting down
-- Purple: you're away, and it would have locked
-- Grey: paused, locked, or it can't tell
-
-If it gets something wrong, choose **That was wrong** or **It missed me leaving**. **Today's report** shows how the day went. You can also pause it from the menu or have it start with Windows.
+The menu also shows what the models run on, or what went wrong if they can't. **That was wrong** and **It missed me leaving** mark mistakes in the log, and **Today's report** sums up the day.
 
 ## Privacy
 
-Everything runs on your laptop. The camera is off while you type, and pictures are thrown away right after they're checked. The logs hold only numbers and are deleted after 30 days.
+Everything runs on your laptop. The camera is off while you type, and each picture is dropped from memory after it's been checked. Logs hold numbers such as box positions and scores, and are deleted after 30 days.
 
-Pictures are saved only when you start a recording from the menu. Recordings are deleted after 3 days. Demo videos stay in the `demo` folder until you delete them.
+Pictures are only saved during a recording that you start from the menu. Recordings are deleted after 3 days. Demo videos stay in `demo` until you delete them.
 
 The camera sees your colleagues too, so check with them before using it in an office.
 
-## Where it still gets things wrong
+## Known problems
 
-- Someone in the background can pass for you.
+- Someone in the background can pass for you, because there's no minimum size for a person yet.
 - A jacket on your chair counts as you until it's been still for about 20 seconds.
-- If you skip **Learn me** for a day and then sit very still, it may think you've left.
-
-I've tested it on one laptop, at one desk, with one person. It can switch to an infrared camera in the dark, but I haven't tried that in a properly dark room yet.
+- Similarity to your samples drops overnight, from 0.84 to between 0.60 and 0.73 in my case. The limit is 0.62, so if you skip **Learn me** and sit very still, the app may think you've left.
+- In a dark room without an infrared camera, it never decides you've left. The detector can miss people in the dark, so an empty picture counts as `unknown`.
 
 ## Settings
 
-They're all in [config.toml](config.toml), with a comment next to each one. Restart the app after changing them.
+They're all in [config.toml](config.toml), with a comment next to each one. Restart the app after a change. The ones you're most likely to want:
 
-If the camera light blinks too often while you read, raise `settled_every`. If you want more time before it decides you're gone, raise `lock_idle`.
+| Setting | Default | What it does |
+|---|---|---|
+| `lock_idle` | 60 | Seconds without input before it may decide you're gone |
+| `settled_every` | 20 | Seconds between checks while you sit still. Raise it if the camera light blinks too often |
+| `device` | `auto` | Set to `NPU`, `GPU` or `CPU` to force one |
+| `camera` | `auto` | The normal camera, or infrared when it's dark. Set to `colour` or `infrared` to force one |
 
-## Recording what it sees
+## Debugging
 
-This is handy for finding out why it got something wrong, or for showing it to someone.
+Run `pythonw app.py --test` for much shorter timers. **Debug recording** in the menu saves every look with its picture and numbers, and **Stop and show** turns that into an annotated video. **Start demo** also films you, for a video you can show people.
 
-1. Exit the app and run `pythonw app.py --test`, which uses much shorter timers.
-2. Choose **Learn me**.
-3. Under **Debug recording**, choose **Start**, or **Start demo** for a video you can show people.
-4. Do your thing, then choose **Stop and show**.
-
-You'll be in these videos, so watch them before you share them.
-
-## Something not working?
-
-Check `data\app.log` and `data\watcher-errors.log`. If you can't find the icon, it's probably behind the little arrow in the taskbar.
-
-## Working on the code
-
-[docs/how-it-works.md](docs/how-it-works.md) explains how it decides, what each file does and what I measured along the way.
+You can run the current code on an old recording, on any device:
 
 ```powershell
-python -m unittest discover -s tests          # no camera or NPU needed
-python report.py 2026-01-31                   # summary of one day
-python replay.py data\debug\<recording>       # run the current code on an old recording
+python replay.py data\debug\<recording> --device CPU
 ```
+
+Errors end up in `data\app.log` and `data\watcher-errors.log`. If the icon is missing, it's probably behind the little arrow in the taskbar.
+
+## Development
+
+```powershell
+python -m unittest discover -s tests
+python report.py 2026-01-31
+```
+
+The tests need no camera or NPU. `engine.py` and `decision.py` make no Windows calls and get the time passed in, so the tests can simulate an hour at the desk in moments.
 
 `start.bat` and `start-test.bat` are shortcuts with my own Python path in them, so change that before you use them.
 
 ## Thanks to
 
-[YOLOX](https://github.com/Megvii-BaseDetection/YOLOX) for finding people, [DINOv2](https://github.com/facebookresearch/dinov2) for telling them from jackets, [ByteTrack](https://github.com/ifzhang/ByteTrack) for the tracking idea, and [OpenVINO](https://github.com/openvinotoolkit/openvino), [PyWinRT](https://github.com/pywinrt/pywinrt) and [pystray](https://github.com/moses-palmer/pystray) for the rest.
+[YOLOX](https://github.com/Megvii-BaseDetection/YOLOX), [DINOv2](https://github.com/facebookresearch/dinov2), [ByteTrack](https://github.com/ifzhang/ByteTrack), [OpenVINO](https://github.com/openvinotoolkit/openvino), [PyWinRT](https://github.com/pywinrt/pywinrt) and [pystray](https://github.com/moses-palmer/pystray).
 
 ## Licence
 
