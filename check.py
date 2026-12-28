@@ -9,6 +9,7 @@ import os
 import platform
 import time
 
+import no_telemetry  # noqa: F401  before openvino, which reports its use otherwise
 import openvino as ov
 from winrt.windows.media.capture.frames import MediaFrameSourceGroup, MediaFrameSourceKind
 

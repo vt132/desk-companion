@@ -9,6 +9,7 @@ from itertools import groupby
 from pathlib import Path
 
 import cv2
+import no_telemetry  # noqa: F401  before openvino, which reports its use otherwise
 import numpy as np
 import openvino as ov
 

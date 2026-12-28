@@ -10,6 +10,7 @@ import time
 
 import numpy as np
 import cv2
+import no_telemetry  # noqa: F401  before openvino, which reports its use otherwise
 import openvino as ov
 
 import watcher

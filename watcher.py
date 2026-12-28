@@ -15,6 +15,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import no_telemetry  # noqa: F401  before openvino, which reports its use otherwise
 import openvino as ov
 from winrt.windows.media.capture import (MediaCapture, MediaCaptureInitializationSettings, MediaCaptureMemoryPreference,
                                          MediaCaptureSharingMode, StreamingCaptureMode)
