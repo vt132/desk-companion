@@ -27,6 +27,7 @@ NOBODY = (Vote.GONE, Vote.OBJECT)
 class Decider:
     def __init__(self, settings):
         self.s = settings
+        self.pace = settings.looks_per_second  # what the hardware really manages, see hardware.py
         self.state = "ACTIVE"
         self.camera = "off"  # off, standby (process ready, camera closed) or on
         self.since = 0.0
@@ -56,7 +57,7 @@ class Decider:
         """Share of 'gone' looks, or None if the window isn't properly filled."""
         votes = self._recent(now, self.s.window)
         first = next((t for t, _ in self.votes if now - t <= self.s.window), None)
-        needed = 0.5 * self.s.window * self.s.looks_per_second
+        needed = 0.5 * self.s.window * self.pace
         if first is None or now - first < self.s.window - 2 or len(votes) < needed:
             return None
         return sum(v in NOBODY for v in votes) / len(votes)
@@ -119,12 +120,12 @@ class Decider:
             self.next_check = now + self.retry
             return [self._go("BLIND", now, "standby")]
         recent = self._recent(now, s.settled_after)
-        enough = len(recent) >= 0.5 * s.settled_after * s.looks_per_second
+        enough = len(recent) >= 0.5 * s.settled_after * self.pace
         if self.state == "WATCHING" and now - self.since >= s.settled_after and enough \
                 and sum(v in SOMEONE for v in recent) >= 0.8 * len(recent):
             self.next_check = now + s.settled_every
             return [self._go("SETTLED", now, "standby")]
-        last = self._recent(now, 3)
+        last = self._recent(now, max(3, 8 / self.pace))
         if self.state == "CHECKING" and len(last) >= 5 and sum(v in SOMEONE for v in last) >= 0.8 * len(last):
             return [self._go("WATCHING", now, "on")]
         return []
@@ -159,7 +160,7 @@ class Decider:
             return [{"event": "countdown_cancelled", "by": "someone seen"}, self._go("CHECKING", now, "on")]
         if now - self.since < self.s.countdown:
             return []
-        needed = 0.5 * self.s.countdown * self.s.looks_per_second
+        needed = 0.5 * self.s.countdown * self.pace
         if len(votes) < needed or sum(v in NOBODY for v in votes) < self.s.gone_share * len(votes):
             self.votes.clear()
             return [{"event": "countdown_cancelled", "by": "not sure any more"}, self._go("CHECKING", now, "on")]

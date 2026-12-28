@@ -39,12 +39,14 @@ def jacket(score=0.8, motion=1.0, box=SEAT):
 class Desk:
     """Plays a scene: scene(t) returns a list of people, or a string for an unclear picture."""
 
-    def __init__(self, scene, settings=None):
+    def __init__(self, scene, settings=None, pace=None, dark=False):
         self.s = settings or Settings()
+        self.pace, self.dark = pace or self.s.looks_per_second, dark
         self.scene, self.events, self.votes = scene, [], []
         self.t, self.last_input, self.next_look, self.camera_time = 1000.0, 1000.0, 0.0, 0.0
         self.start = self.t
         self.engine = Engine(self.s, lambda e: self.events.append({"t": round(self.t - self.start, 1), **e}))
+        self.engine.pace = self.pace
 
     def run(self, seconds, typing=False):
         for _ in range(int(seconds * 10)):
@@ -59,14 +61,14 @@ class Desk:
             if not was_on:
                 self.next_look = self.t + 2  # opening and warm-up
             if self.t >= self.next_look:
-                self.next_look += 1 / self.s.looks_per_second
+                self.next_look += 1 / self.pace
                 view = self.scene(self.t - self.start)
                 if view is None:
                     continue  # camera sends nothing
                 if isinstance(view, str):
                     look = {"clear": False, "why": view}
                 else:
-                    look = {"clear": True, "people": [(p[0], p[1]) for p in view], "embeddings": [p[2] for p in view],
+                    look = {"clear": True, "dark": self.dark, "people": [(p[0], p[1]) for p in view], "embeddings": [p[2] for p in view],
                             "motion": [p[3] for p in view], "moving": [p[4] for p in view]}
                 self.votes.append((round(self.t - self.start, 1), self.engine.look(self.t, look).value))
         return self
@@ -376,6 +378,31 @@ class Cameras(unittest.TestCase):
         self.assertEqual((choice.pick(1), choice.pick(61)), ("infrared", "colour"))
         self.assertFalse(choice.failed(2, "infrared"))  # nothing left to fall back to
 
+    def test_no_infrared_camera_stays_on_the_normal_one(self):
+        choice = CameraChoice("auto", 45)
+        self.assertTrue([choice.too_dark(i, "colour", 20) for i in range(3)][-1])
+        self.assertTrue(choice.failed(3, "infrared"))
+        self.assertEqual(choice.pick(3), "colour")
+        self.assertFalse(any(choice.too_dark(t, "colour", 20) for t in range(4, 600)))
+        self.assertTrue(any(choice.too_dark(t, "colour", 20) for t in range(604, 610)))  # looks again later
+
+    def test_both_cameras_broken_is_an_error(self):
+        choice = CameraChoice("auto", 45)
+        self.assertTrue(choice.failed(0, "colour"))
+        self.assertFalse(choice.failed(1, "infrared"))
+
+    def test_dark_empty_picture_proves_nothing(self):
+        for leave_at in (0, 30, 200):
+            desk = Desk(lambda t: [person()] if t < leave_at else [], dark=True).run(600)
+            self.assertEqual(desk.named("would_lock"), [])
+        self.assertEqual(desk.engine.state, "BLIND")
+        self.assertLess(desk.camera_time, 420)
+
+    def test_someone_seen_in_the_dark_counts(self):
+        desk = Desk(lambda t: [person()], dark=True).run(300)
+        self.assertEqual({v for _, v in desk.votes[2:]}, {"here"})
+        self.assertEqual(desk.engine.state, "SETTLED")
+
     def test_fixed_camera_never_switches(self):
         choice = CameraChoice("colour", 45)
         self.assertEqual([choice.too_dark(i, "colour", 1) for i in range(5)], [False] * 5)
@@ -396,6 +423,50 @@ class Cameras(unittest.TestCase):
         self.assertEqual(desk.votes[-1][1], "here")
         self.assertGreater(desk.engine.gallery.score(face(6)), 0.6)
         self.assertLess(desk.engine.galleries["colour"].score(face(6)), 0.5)
+
+
+class SlowHardware(unittest.TestCase):
+    """The same answers with fewer looks per second."""
+    PACES = (3.0, 2.0, 1.5, 1.2, 1.0)
+
+    def test_leaving(self):
+        for pace in self.PACES:
+            for leave_at in (0, 30, 300, 311):
+                with self.subTest(pace=pace, leave_at=leave_at):
+                    desk = Desk(lambda t: [person()] if t < leave_at else [], pace=pace).run(leave_at + 100)
+                    locks = desk.named("would_lock")
+                    self.assertEqual(len(locks), 1)
+                    self.assertLessEqual(locks[0]["t"] - leave_at, 95)
+
+    def test_jacket_left_behind(self):
+        for pace in self.PACES:
+            with self.subTest(pace=pace):
+                desk = Desk(lambda t: [person()] if t < 30 else [jacket(motion=9.0 if t < 50 else 1.0)], pace=pace).know().run(200)
+                self.assertEqual(len(desk.named("would_lock")), 1)
+
+    def test_staying(self):
+        scenes = {"moving": lambda t: [person()], "motionless": lambda t: [person(motion=9.0 if t < 25 else 0.7)],
+                  "missed for 6 seconds": lambda t: [] if 200 < t < 206 else [person()]}
+        for pace in self.PACES:
+            for name, scene in scenes.items():
+                with self.subTest(pace=pace, scene=name):
+                    desk = Desk(scene, pace=pace).know().run(900)
+                    self.assertEqual(desk.named("would_lock"), [])
+                    self.assertEqual(desk.engine.state, "SETTLED")
+                    self.assertLess(desk.camera_time, 500)
+
+    def test_much_slower_than_expected_never_locks_by_mistake(self):
+        desk = Desk(lambda t: [person()], pace=0.3)
+        desk.engine.pace = 1.0
+        self.assertEqual(desk.run(600).named("would_lock"), [])
+
+    def test_learning(self):
+        for pace in self.PACES:
+            with self.subTest(pace=pace):
+                desk = Desk(lambda t: [person()], pace=pace)
+                desk.engine.start_learning(desk.t)
+                desk.run(40, typing=True)
+                self.assertEqual([e["ok"] for e in desk.named("learned")], [True])
 
 
 class TestMode(unittest.TestCase):

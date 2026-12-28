@@ -1,11 +1,12 @@
 # Desk companion settings. Restart the app after changing them. Times are in seconds.
 
+device = "auto"          # auto (NPU, then Intel integrated graphics, then CPU), or one of NPU, GPU, CPU
 camera = "auto"          # auto (normal camera, infrared when dark), colour or infrared
 dark_below = 45          # average brightness (0-255) of the normal camera that counts as dark
 
 idle_start = 10          # no input for this long: camera turns on
 lock_idle = 60           # never "would lock" before this much idle time
-looks_per_second = 3.0
+looks_per_second = 3.0   # at most; slower hardware gets fewer, the CPU never more than 2
 window = 30              # voting window
 gone_share = 0.8         # share of looks in the window that must say "gone"
 countdown = 10           # last chance before a "would lock" is logged

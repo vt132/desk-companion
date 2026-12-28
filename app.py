@@ -132,7 +132,7 @@ class Companion:
         self.engine = Engine(self.settings, self.record)
         python = Path(sys.executable).with_name("python.exe")
         self.worker = Worker([str(python), str(ROOT / "watcher.py"), str(self.settings.looks_per_second),
-                              str(self.settings.still_window), self.settings.camera, str(self.settings.dark_below)],
+                              str(self.settings.still_window), self.settings.camera, str(self.settings.dark_below), self.settings.device],
                              self.record, data / "watcher-errors.log")
         self.fixed_samples = self.settings.samples == "fixed"
         self.jobs = queue.Queue()  # menu clicks, handled on the loop thread
@@ -157,6 +157,8 @@ class Companion:
                       f"Learning failed: {event['why']}. Choose Learn me to try again.")
         elif event["event"] == "samples_do_not_fit":
             self.tell("You look different from what I learned. Choose Learn me in the menu.")
+        elif event["event"] == "camera_problem" and self.worker.failures == 3:  # once, not at every retry
+            self.tell(f"I can't look: {event['why']}"[:250])
 
     def tell(self, text):
         try:
@@ -209,10 +211,13 @@ class Companion:
             self.engine.stop(now, "LOCKED")
         else:
             self.engine.tick(now, presence.idle_seconds())
-        for look in self.worker.update(now, self.engine.camera):
+        looks = self.worker.update(now, self.engine.camera)
+        if self.worker.hardware:
+            self.engine.pace = self.worker.hardware["pace"]
+        for look in looks:
             vote = self.engine.look(now, look)
             row = {"state": self.engine.state, "vote": vote.value, "why": look.get("why"), "camera": look.get("camera"),
-                   "brightness": look.get("brightness"),
+                   "brightness": look.get("brightness"), "dark": look.get("dark", False),
                    "people": [[*box, score, m, None if k is None else round(k, 2)] for (box, score), m, k in
                               zip(look.get("people", []), look.get("motion", []), look.get("likeness", []))]}
             self.trace(row)
@@ -248,18 +253,28 @@ class Companion:
             text += f" - RECORDING VIDEO until {self.debug.ends:%H:%M}"
         return text
 
+    def runs_on(self):
+        if self.worker.problem:
+            return f"Problem: {self.worker.problem}"[:120]
+        if not self.worker.hardware:
+            return "Runs on: not started yet"
+        hardware = self.worker.hardware
+        text = f"Runs on: {hardware['name']}, {hardware['pace']:g} looks per second"
+        return text + " - PC TOO BUSY" if self.worker.busy else text
+
     def show(self):
         text = self.status()
-        if text != self.shown:
-            self.shown = text
+        if (text, self.runs_on()) != self.shown:
+            self.shown = text, self.runs_on()
             self.icon.icon = self.picture(self.engine.state, self.debug is not None)
-            self.icon.title = f"Desk companion: {text}"
+            self.icon.title = f"Desk companion: {text}"[:127]  # Windows allows no more
             self.icon.update_menu()
 
     def menu(self):
         item, menu = pystray.MenuItem, pystray.Menu
         return menu(
             item(lambda _: self.status(), None, enabled=False),
+            item(lambda _: self.runs_on(), None, enabled=False),
             item("Log only, never locks" + (" - TEST TIMERS" if self.test else ""), None, enabled=False),
             menu.SEPARATOR,
             item("Pause", menu(item("30 minutes", lambda: self.pause(minutes=30)),

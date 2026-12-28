@@ -4,14 +4,14 @@ For anyone changing the code or deciding whether to trust it. For using the app,
 
 ## From picture to decision
 
-The camera takes about 3 looks per second while it is on. Each look goes through these steps:
+The camera takes up to 3 looks per second while it is on. Each look goes through these steps:
 
 | Step | Question | How | File |
 |---|---|---|---|
-| 1. Detect | Is there something person-shaped? | YOLOX-s on the NPU, about 15 ms | `watcher.py` |
+| 1. Detect | Is there something person-shaped? | YOLOX-s, about 15 ms on the NPU | `watcher.py` |
 | 2. Follow | Is it the same one as before? | ByteTrack-style matching of boxes | `tracker.py` |
 | 3. Movement | Is it completely still? | Brightness changes inside the box over the last 20 s | `motion.py` |
-| 4. Likeness | If it's still: you, or an object? | DINOv2-small on the NPU, about 10 ms, compared with your samples | `identity.py` |
+| 4. Likeness | If it's still: you, or an object? | DINOv2-small, about 10 ms on the NPU, compared with your samples | `identity.py` |
 | 5. Vote | What does this look say? | One of the five votes below | `engine.py` |
 | 6. Decide | Has it been long enough to be sure? | Votes over 30 s, then a countdown | `decision.py` |
 
@@ -26,6 +26,8 @@ One look never decides anything. Before a lock is logged, there must be 60 secon
 | `unknown` | Can't tell | Neither |
 | `gone` | Clear view, nobody there | Nobody |
 | `object` | Person-shaped, but still and unlike you, such as a jacket | Nobody |
+
+In the dark, a normal camera that shows nobody also gives `unknown`, because the detector can miss people there.
 
 When in doubt it votes `unknown`, which never leads to a lock. This is on purpose: a false lock while you're reading is more annoying than a missed one.
 
@@ -59,11 +61,32 @@ Only used to tell you from an object when something is motionless.
 
 `identity_legacy.py` is the earlier version, which collected samples by itself. It learned a jacket as you twice, so it is off by default. Its known mistakes are listed at the top of the file.
 
+## Hardware
+
+`hardware.py` tries the NPU, then Intel integrated graphics, then the CPU. Separate graphics cards are never chosen by `auto`.
+
+- **Test before use.** A device must load both models, give finite and plausible numbers for two made-up pictures, and give different embeddings for them. Otherwise the next one is tried.
+- **Crashes.** A driver can take the whole camera process down. The process reports which device it is about to try, so after a crash the tray app starts it again without that one. A device that worked at first is left out after 3 crashes in a row. When nothing is left, it starts again from the top.
+- **Pace.** The time per look decides the number of looks per second: at most 60% of the time is spent computing, between 1 and 3 looks, and at most 2 on the CPU. A device that needs more than 0.9 s per look is rejected.
+- **Slowing down.** The pace follows the speed of the last 15 looks, so a hot or busy laptop gets fewer looks. The menu says so when even 1 per second is too much.
+- **Voting.** All rules that count looks scale with the pace. Before this, anything below 1.5 looks per second silently never locked.
+
+Time and processor use on a Core Ultra 7 265HX (2026-12-28). The likeness step is included, although it only runs when someone is in view:
+
+| Device | Time per look | Processor time per look |
+|---|---|---|
+| NPU | 41 ms | 10 ms |
+| Integrated graphics | 43 ms | 32 ms |
+| CPU, 4 threads | 142 ms | 391 ms |
+
+Detection scores differed by at most 0.007 between the devices.
+
 ## Processes and cameras
 
 - `app.py` is the tray icon and the main loop, about 35 MB. `worker.py` starts and supervises `watcher.py`, a separate process with the camera and the models, about 270 MB and 4% of one processor core.
 - The camera process ends when the tray app does, so the camera can't be left on. It is also closed 60 seconds after the camera was last needed, and restarted if it hangs.
-- The normal camera is the default. After 3 dark looks it uses the infrared camera for 10 minutes, and for 1 minute if the normal one fails.
+- The normal camera is the default. After 3 dark looks it uses the infrared camera for 10 minutes, and for 1 minute if the normal one fails. Without a working infrared camera it stays on the normal one, and tries infrared again after 10 minutes.
+- Windows converts the normal camera's pictures to NV12. If it can't, the app reads YUY2, BGRA, RGBA and greyscale itself.
 - The camera is opened in shared mode, so other apps can use it at the same time.
 
 ## Files
@@ -72,6 +95,7 @@ Only used to tell you from an object when something is motionless.
 |---|---|
 | `app.py` | Tray, main loop, logs, recordings, start with Windows |
 | `worker.py`, `watcher.py` | Camera process and its supervision |
+| `hardware.py` | Device and pace |
 | `camera_choice.py` | Normal or infrared |
 | `engine.py` | Combines the steps into votes; Learn me |
 | `decision.py` | Votes over time, states, countdown |
@@ -79,7 +103,8 @@ Only used to tell you from an object when something is motionless.
 | `identity_legacy.py` | Self-learning samples, off by default |
 | `presence.py` | Time since last input, Windows locked or not |
 | `settings.py`, `config*.toml` | Settings |
-| `report.py`, `replay.py`, `calibrate.py` | Tools, see the README |
+| `check.py`, `report.py`, `replay.py` | Tools, see the README |
+| `calibrate.py` | Compares detectors in different positions; needs an NPU and the nano and tiny YOLOX models |
 | `debug_video.py`, `footage.py`, `demo_video.py` | Recordings and demo videos |
 
 `engine.py` and `decision.py` contain no camera or Windows calls and get the time passed in, so `tests/test_logic.py` can simulate hours at the desk in seconds.
@@ -88,7 +113,7 @@ Only used to tell you from an object when something is motionless.
 
 | Choice | Reason |
 |---|---|
-| NPU instead of graphics card | Runs all day, and leaves the graphics card free for other work |
+| NPU first, never a separate graphics card | Runs all day, and leaves the graphics card free for other work |
 | YOLOX-s instead of the smaller ones | Clearest gap between "someone" and "empty or jacket": 0.37, against 0.21 for nano and 0.09 for tiny |
 | Movement *and* likeness | Neither is enough. Someone reading can be as still as a jacket (0.6% movement), and a person who moves needs no likeness check |
 | Fixed samples | With self-learning, one bump against the chair raised a jacket from 46% to 98% "like you" |
@@ -116,6 +141,7 @@ All from one person, one laptop and one desk, on 2026-12-27, unless a date is gi
 
 ## Not tested yet
 
+- Any other PC: older Intel, AMD, other webcams. Slow and failing hardware is only simulated
 - Real darkness, and whether 45 is the right brightness for switching to infrared
 - The current version with a real jacket that is taken for a person
 - Teams, another person sitting in your chair, glasses or a hat, other desks and laptops

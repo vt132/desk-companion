@@ -33,6 +33,14 @@ class Engine:
     def camera(self):
         return "on" if self.learning else self.decider.camera
 
+    @property
+    def pace(self):
+        return self.decider.pace
+
+    @pace.setter
+    def pace(self, looks_per_second):
+        self.decider.pace = looks_per_second
+
     def _new_session(self, now):
         self.tracker.reset()
         self.owner = None          # track id taken to be you
@@ -107,7 +115,7 @@ class Engine:
             return
         if progress["crowded"] > 0.2 * progress["looks"]:
             self._learned(False, "more than one person was in view")
-        elif len(progress["embeddings"]) < 0.5 * self.LEARN_SECONDS * self.s.looks_per_second:
+        elif len(progress["embeddings"]) < 0.5 * self.LEARN_SECONDS * self.pace:
             self._learned(False, "you weren't clearly in view")
         elif not self.gallery.learn(progress["embeddings"]):
             self._learned(False, "you hardly moved, so all pictures look the same")
@@ -185,12 +193,12 @@ class Engine:
             return Vote.UNCONFIRMED
         if seen or any(people[i][1] >= self.s.weak_score for i in leftover):
             return Vote.UNKNOWN
-        if unsure:
+        if unsure or look.get("dark"):  # in the dark the detector can miss someone, so an empty picture proves nothing
             return Vote.UNKNOWN
         if objects:  # not counted as empty: if it was you sitting very still, your track must survive
             return Vote.OBJECT
         self.empty_looks += 1
-        if self.empty_looks >= self.s.empty_drop:  # really empty: whoever comes next is a new person
+        if self.empty_looks >= max(4, self.s.empty_drop * self.pace / self.s.looks_per_second):  # really empty: whoever comes next is a new person
             self.owner_allowed = False
             self.tracker.reset()
         if self.owner_exit == "vanished" and now - self.owner_seen < self.s.vanish_grace:
@@ -200,7 +208,7 @@ class Engine:
     def _average_likeness(self, now, box, likeness):
         """Single looks at the same jacket vary by 0.1, the mean over 3 seconds by 0.03. None with too few looks."""
         self.motionless.append((now, box, likeness))
-        same = [k for t, b, k in self.motionless if now - t <= 3 and iou(b, box) >= 0.3]
+        same = [k for t, b, k in self.motionless if now - t <= max(3, 5 / self.pace) and iou(b, box) >= 0.3]
         return sum(same) / len(same) if len(same) >= 3 else None
 
     def _kind(self, motion, likeness):

@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parent
 class Settings:
     idle_start: float = 10
     lock_idle: float = 60
+    device: str = "auto"
     camera: str = "auto"
     dark_below: float = 45
     looks_per_second: float = 3.0

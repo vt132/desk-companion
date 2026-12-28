@@ -1,4 +1,4 @@
-"""Camera worker: a separate process that opens the camera and runs the NPU models.
+"""Camera worker: a separate process that opens the camera and runs the models (see hardware.py for where).
 
 Reads commands on stdin (on, off, record <folder>, record, quit) and writes one JSON message per line on stdout.
 It exits when stdin closes, so it can never outlive the tray app.
@@ -6,6 +6,7 @@ Images stay in memory unless a debug recording is running.
 """
 import asyncio
 import json
+import os
 import queue
 import sys
 import threading
@@ -20,8 +21,10 @@ from winrt.windows.media.capture import (MediaCapture, MediaCaptureInitializatio
 from winrt.windows.media.capture.frames import (MediaFrameReaderStartStatus, MediaFrameSourceGroup,
                                                 MediaFrameSourceKind)
 from winrt.windows.graphics.imaging import BitmapPixelFormat
+from winrt.windows.media.mediaproperties import MediaEncodingSubtypes
 from winrt.windows.storage.streams import Buffer
 
+import hardware
 from camera_choice import CameraChoice
 from motion import Motion
 
@@ -34,6 +37,24 @@ WIDTH = 640    # pictures are shrunk to this
 def send(**message):
     sys.stdout.write(json.dumps(message) + "\n")
     sys.stdout.flush()
+
+
+FORMATS = {  # layout: (bytes per 2 pixels, conversion to BGR)
+    BitmapPixelFormat.NV12: (3, cv2.COLOR_YUV2BGR_NV12),
+    BitmapPixelFormat.YUY2: (4, cv2.COLOR_YUV2BGR_YUY2),
+    BitmapPixelFormat.BGRA8: (8, cv2.COLOR_BGRA2BGR),
+    BitmapPixelFormat.RGBA8: (8, cv2.COLOR_RGBA2BGR),
+    BitmapPixelFormat.GRAY8: (2, None),
+}
+
+
+def decode(raw, w, h, layout):
+    """BGR or grey picture from the bytes Windows delivers."""
+    pixels = np.frombuffer(raw, np.uint8)[:w * h * FORMATS[layout][0] // 2]
+    if layout == BitmapPixelFormat.GRAY8:
+        return pixels.reshape(h, w)
+    shape = (h * 3 // 2, w) if layout == BitmapPixelFormat.NV12 else (h, w, -1)
+    return cv2.cvtColor(pixels.reshape(shape), FORMATS[layout][1])
 
 
 def as_grey(picture):
@@ -50,6 +71,9 @@ class Models:
         self.SIZE = size
         core = ov.Core()
         core.set_property({"CACHE_DIR": str(ROOT / "data" / "npu_cache")})
+        for name in (detector, "dinov2_small.onnx"):
+            if not (ROOT / "models" / name).exists():
+                raise FileNotFoundError(f"models\\{name} is missing, see Install in the README")
         self.detector = self._load(core, detector, [1, 3, size, size], device)
         self.embedder = self._load(core, "dinov2_small.onnx", [1, 3, 224, 224], device)
         cells, strides = [], []
@@ -63,7 +87,10 @@ class Models:
     def _load(core, name, shape, device):
         model = core.read_model(ROOT / "models" / name)
         model.reshape(shape)
-        return core.compile_model(model, device, {"PERFORMANCE_HINT": "LATENCY"}).create_infer_request()
+        options = {"PERFORMANCE_HINT": "LATENCY"}
+        if device == "CPU" and (os.cpu_count() or 1) >= 2 * hardware.CPU_THREADS:
+            options["INFERENCE_NUM_THREADS"] = hardware.CPU_THREADS
+        return core.compile_model(model, device, options).create_infer_request()
 
     def people(self, picture, floor=0.1):
         """[(box as frame fractions, score)] for a grey or BGR picture, best first."""
@@ -110,9 +137,15 @@ class Camera:
     async def open(self):
         groups = await MediaFrameSourceGroup.find_all_async()
         wanted = MediaFrameSourceKind.INFRARED if self.kind == "infrared" else MediaFrameSourceKind.COLOR
-        group = next((g for g in groups if len(g.source_infos) == 1 and g.source_infos[0].source_kind == wanted), None)
-        if group is None:
+        # Some cameras only exist in a group with others, but one on its own is the simpler choice.
+        found = [(len(g.source_infos), i, g, info) for i, g in enumerate(groups) for info in g.source_infos
+                 if info.source_kind == wanted]
+        if not found:
             raise RuntimeError(f"no {self.kind} camera found")
+        _, _, group, info = min(found, key=lambda f: f[:2])
+        await self.open_source(group, info)
+
+    async def open_source(self, group, info):
         settings = MediaCaptureInitializationSettings()
         settings.source_group = group
         settings.sharing_mode = MediaCaptureSharingMode.SHARED_READ_ONLY
@@ -120,11 +153,18 @@ class Camera:
         settings.streaming_capture_mode = StreamingCaptureMode.VIDEO
         self.capture = MediaCapture()
         await self.capture.initialize_async(settings)
-        source = self.capture.frame_sources[group.source_infos[0].id]
-        self.reader = await self.capture.create_frame_reader_async(source)
+        self.reader = await self._reader(self.capture.frame_sources[info.id])
         status = await self.reader.start_async()
         if status != MediaFrameReaderStartStatus.SUCCESS:
             raise RuntimeError(f"camera did not start: {status.name}")
+
+    async def _reader(self, source):
+        if self.kind == "colour":
+            try:  # Windows converts whatever the camera sends, such as MJPG
+                return await self.capture.create_frame_reader_async(source, MediaEncodingSubtypes.nv12)
+            except OSError:
+                pass  # no converter for this camera: take its own format
+        return await self.capture.create_frame_reader_async(source)
 
     def picture(self):
         """The newest picture: grey for infrared, BGR for colour. None if there is no usable one right now."""
@@ -140,15 +180,14 @@ class Camera:
                 return None
             w, h = bitmap.pixel_width, bitmap.pixel_height
             layout = bitmap.bitmap_pixel_format
-            if layout not in (BitmapPixelFormat.GRAY8, BitmapPixelFormat.NV12):
-                raise RuntimeError(f"unexpected picture format {layout.name}")
-            rows = h if layout == BitmapPixelFormat.GRAY8 else h * 3 // 2
-            buffer = Buffer(w * rows)
+            if layout not in FORMATS:
+                raise RuntimeError(f"unknown picture format {layout.name}")
+            buffer = Buffer(w * h * FORMATS[layout][0] // 2)
             bitmap.copy_to_buffer(buffer)
             bitmap.close()
-            pixels = np.frombuffer(bytes(buffer), np.uint8)[:w * rows].reshape(rows, w)
-            if layout == BitmapPixelFormat.NV12:
-                pixels = cv2.cvtColor(pixels, cv2.COLOR_YUV2BGR_NV12)
+            pixels = decode(bytes(buffer), w, h, layout)
+            if self.kind == "infrared":
+                pixels = as_grey(pixels)
             if w > WIDTH:
                 pixels = cv2.resize(pixels, (WIDTH, round(h * WIDTH / w)), interpolation=cv2.INTER_AREA)
             return pixels
@@ -184,7 +223,7 @@ def save(folder, number, picture):
 
 
 # ---------------------------------------------------------------- main loop
-async def main(looks_per_second=3.0, still_window=20.0, camera_mode="auto", dark_below=45.0):
+async def main(looks_per_second=3.0, still_window=20.0, camera_mode="auto", dark_below=45.0, device="auto", skip=()):
     commands = queue.Queue()
 
     def read():
@@ -193,33 +232,36 @@ async def main(looks_per_second=3.0, still_window=20.0, camera_mode="auto", dark
         commands.put("quit")
 
     threading.Thread(target=read, daemon=True).start()
-    models, choice = Models(), CameraChoice(camera_mode, dark_below)
+    choice = CameraChoice(camera_mode, dark_below)
+    chosen = hardware.choose(ov.Core(), lambda name: Models(device=name), device, skip, looks_per_second, send)
+    models, pace = chosen.models, hardware.Pace(chosen, looks_per_second)
     motions = {"colour": Motion(still_window), "infrared": Motion(still_window)}
-    send(type="ready")
+    send(type="ready", device=chosen.device, name=chosen.name, ms=round(1000 * chosen.seconds), pace=pace.value)
     camera, next_look, previous, last_picture = None, 0.0, None, 0.0
     folder = None  # where a debug recording goes
 
     async def start():
         nonlocal camera, next_look, previous, last_picture
-        kind = choice.pick(time.monotonic())
-        camera, previous = Camera(kind), None
-        try:
-            await camera.open()
-        except Exception as error:
-            await camera.close()
-            if not choice.failed(time.monotonic(), kind):
-                raise
-            send(type="note", message=f"{kind} camera failed: {error}")
-            camera = Camera(choice.pick(time.monotonic()))
-            await camera.open()
+        previous = None
+        while True:
+            kind = choice.pick(time.monotonic())
+            camera = Camera(kind)
+            try:
+                await camera.open()
+                break
+            except Exception as error:
+                await stop()
+                if not choice.failed(time.monotonic(), kind):
+                    raise
+                send(type="note", message=f"{kind} camera failed: {error}")
         last_picture = time.monotonic()
         next_look = last_picture + WARMUP[camera.kind]
         send(type="camera", on=True, kind=camera.kind)
 
     async def stop():
         nonlocal camera
-        await camera.close()
-        camera = None
+        closing, camera = camera, None
+        await closing.close()
 
     try:
         while True:
@@ -244,19 +286,23 @@ async def main(looks_per_second=3.0, still_window=20.0, camera_mode="auto", dark
             if now < next_look:
                 await asyncio.sleep(min(0.05, next_look - now))
                 continue
-            picture = camera.picture()
+            broken = None
+            try:
+                picture = camera.picture()
+            except Exception as error:
+                picture, broken = None, str(error)
             if picture is None:
-                if now - last_picture > 5:
-                    kind = camera.kind
+                if broken or now - last_picture > 5:
+                    kind, broken = camera.kind, broken or "stopped sending pictures"
                     if not choice.failed(now, kind):
-                        raise RuntimeError(f"{kind} camera stopped sending pictures")
-                    send(type="note", message=f"{kind} camera stopped sending pictures")
+                        raise RuntimeError(f"{kind} camera: {broken}")
+                    send(type="note", message=f"{kind} camera: {broken}")
                     await stop()
                     await start()
                 await asyncio.sleep(0.02)
                 continue
             last_picture = now
-            next_look = max(next_look + 1 / looks_per_second, now)
+            next_look = max(next_look + 1 / pace.value, now)
             grey = as_grey(picture)
             if choice.too_dark(now, camera.kind, grey.mean()):
                 send(type="note", message=f"too dark for the normal camera (brightness {grey.mean():.0f})")
@@ -265,15 +311,26 @@ async def main(looks_per_second=3.0, still_window=20.0, camera_mode="auto", dark
                 continue
             why, previous = problem(grey, previous), grey
             common = {"camera": camera.kind, "brightness": round(float(grey.mean()), 1),
+                      "dark": choice.is_dark(camera.kind, grey.mean()),
                       "frame": save(folder, len(list(folder.glob("*.jpg"))), picture) if folder else None}
             if why:
                 send(type="look", clear=False, why=why, **common)
                 continue
-            people, motion = models.people(picture), motions[camera.kind]
+            motion = motions[camera.kind]
             motion.add(now, grey)
+            try:
+                started = time.perf_counter()
+                people = models.people(picture)
+                detect = time.perf_counter() - started
+                embeddings = [models.embed(picture, box) if score >= 0.5 else None for box, score in people]
+            except Exception as error:
+                raise hardware.HardwareError(f"{chosen.name} stopped working: {hardware.first_line(error)}") from error
+            if pace.add(detect):
+                send(type="pace", pace=pace.value, busy=pace.busy)
+            recently = max(3, 5 / pace.value)
             send(type="look", clear=True, people=people, **common,
-                 motion=[motion.of(box) for box, _ in people], moving=[motion.of(box, 3) for box, _ in people],
-                 embeddings=[models.embed(picture, box) if score >= 0.5 else None for box, score in people])
+                 motion=[motion.of(box) for box, _ in people], moving=[motion.of(box, recently) for box, _ in people],
+                 embeddings=embeddings)
     finally:
         if camera is not None:
             await camera.close()
@@ -281,8 +338,10 @@ async def main(looks_per_second=3.0, still_window=20.0, camera_mode="auto", dark
 
 if __name__ == "__main__":
     try:
-        values = sys.argv[1:]
-        asyncio.run(main(float(values[0]), float(values[1]), values[2], float(values[3])) if values else main())
+        values, _, skipped = " ".join(sys.argv[1:]).partition(" --skip ")
+        values = values.split()
+        asyncio.run(main(float(values[0]), float(values[1]), values[2], float(values[3]), values[4], skipped.split())
+                    if values else main())
     except Exception as error:
-        send(type="error", message=f"{type(error).__name__}: {error}")
+        send(type="error", message=str(error) or type(error).__name__, hardware=isinstance(error, hardware.HardwareError))
         raise

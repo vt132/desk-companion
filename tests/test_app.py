@@ -77,6 +77,30 @@ class Supervision(unittest.TestCase):
         self.assertIn("did not close", self.problems()[0])
         self.assertIsNone(self.worker.process)
 
+    def test_driver_that_crashes_is_left_out(self):
+        self.begin("bad_driver")
+        self.drive("on", lambda looks: looks)
+        self.assertEqual((self.worker.skip, self.worker.hardware["device"], self.worker.hardware["pace"]), (["NPU"], "CPU", 2.0))
+        self.assertIsNone(self.worker.problem)
+
+    def test_driver_that_crashes_while_running_is_left_out_after_three_times(self):
+        self.begin("dies_later")
+        end = time.monotonic() + 12
+        while time.monotonic() < end and not self.worker.skip:
+            self.worker.retry_at = 0  # don't wait between attempts
+            self.worker.update(time.monotonic(), "on")
+            time.sleep(0.02)
+        self.assertEqual((self.worker.skip, len(self.problems())), (["NPU"], 3))
+        self.worker.retry_at = 0
+        self.drive("on", lambda looks: looks)
+
+    def test_when_nothing_works_it_says_so_and_starts_from_the_top(self):
+        self.begin("nothing_works")
+        self.worker.skip = ["NPU"]
+        self.drive("on", lambda _: self.problems())
+        self.assertIn("nothing here can run", self.worker.problem)
+        self.assertEqual(self.worker.skip, [])
+
     def test_retries_slow_down(self):
         self.begin("ok")
         for _ in range(7):
