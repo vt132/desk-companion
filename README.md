@@ -6,7 +6,9 @@ A Windows tray app that uses your webcam to work out whether you're still at you
 
 Windows locks on a timer. Set it short and it locks while you're reading. Set it long and the laptop sits open while you're out getting coffee. I wanted something that takes a look first, and a good reason to use my laptop's NPU.
 
-When there's been no input for 10 seconds, the camera turns on and takes about 3 looks per second. If you're there, nothing happens. If the chair stays empty until you've been idle for 60 seconds, a 10-second countdown starts, and then the app logs a `would_lock` event. That's as far as it goes for now. I want to see it get this right for a while before I let it lock anything.
+When there's been no input for 10 seconds, the camera turns on and takes about 3 looks per second. If you're there, nothing happens. If the chair stays empty until you've been idle for 60 seconds, a 10-second countdown starts, and then the app decides you've left.
+
+**It doesn't lock your PC yet.** It's still being tested, so all it does for now is turn its icon purple when it would have locked. Keep Windows' own lock timer on. I'll add locking once it gets this right for a while.
 
 ## How it works
 
@@ -73,13 +75,17 @@ Right-click the little person in the tray, choose **Learn me**, and use your lap
 | Purple | Away, it would have locked |
 | Grey | Paused, locked, or it can't tell |
 
-The menu also shows what the models run on, or what went wrong if they can't. **That was wrong** and **It missed me leaving** mark mistakes in the log, and **Today's report** sums up the day.
+The menu also shows what the models run on, or what went wrong if they can't.
 
 ## Privacy
 
-Everything runs on your laptop. The camera is off while you type, and each picture is dropped from memory after it's been checked. Logs hold numbers such as box positions and scores, and are deleted after 30 days.
+Everything runs on your laptop, and nothing is sent anywhere. The camera is off while you type, and each picture is dropped from memory after it's been checked.
 
-Pictures are only saved during a recording that you start from the menu. Recordings are deleted after 3 days. Demo videos stay in `demo` until you delete them.
+In normal use the app keeps no log of when you're at your desk. Logs are only saved in test mode, or if you turn on `save_logs`. They hold numbers such as times, box positions and scores, and are deleted after 30 days. Errors are written to a file in both modes.
+
+Pictures are only saved during a recording that you start from the menu. Recordings are normal, unencrypted files, and the app deletes them after 3 days. Demo videos stay in `demo` until you delete them.
+
+OpenVINO, the library that runs the models, normally sends Intel a usage report through Google Analytics each time it's loaded. This app switches that off, and [a test](tests/test_privacy.py) checks that it stays off.
 
 The camera sees your colleagues too, so check with them before using it in an office.
 
@@ -99,25 +105,28 @@ They're all in [config.toml](config.toml), with a comment next to each one. Rest
 | `lock_idle` | 60 | Seconds without input before it may decide you're gone |
 | `settled_every` | 20 | Seconds between checks while you sit still. Raise it if the camera light blinks too often |
 | `device` | `auto` | Set to `NPU`, `GPU` or `CPU` to force one |
+| `save_logs` | `false` | Save logs in normal use too, to see how well it does over a few days |
 | `camera` | `auto` | The normal camera, or infrared when it's dark. Set to `colour` or `infrared` to force one |
 
 ## Debugging
 
-Run `pythonw app.py --test` for much shorter timers. **Debug recording** in the menu saves every look with its picture and numbers, and **Stop and show** turns that into an annotated video. **Start demo** also films you, for a video you can show people.
+Run `pythonw app.py --test` for much shorter timers and logs in `data\test`. With logs on, the menu gets three more items: **That was wrong** and **It missed me leaving** mark mistakes, and **Today's report** sums up the day.
+
+**Debug recording** in the menu saves every look with its picture and numbers, and **Stop and show** turns that into an annotated video. **Start demo** also films you, for a video you can show people.
 
 You can run the current code on an old recording, on any device:
 
 ```powershell
-python replay.py data\debug\<recording> --device CPU
+python replay.py data\test\debug\<recording> --test --device CPU
 ```
 
-Errors end up in `data\app.log` and `data\watcher-errors.log`. If the icon is missing, it's probably behind the little arrow in the taskbar.
+Errors end up in `app.log` and `watcher-errors.log`, in `data` or `data\test`. If the icon is missing, it's probably behind the little arrow in the taskbar.
 
 ## Development
 
 ```powershell
 python -m unittest discover -s tests
-python report.py 2026-01-31
+python report.py 2026-01-31 --test
 ```
 
 The tests need no camera or NPU. `engine.py` and `decision.py` make no Windows calls and get the time passed in, so the tests can simulate an hour at the desk in moments.

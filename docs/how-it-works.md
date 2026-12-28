@@ -15,7 +15,7 @@ The camera takes up to 3 looks per second while it is on. Each look goes through
 | 5. Vote | What does this look say? | One of the five votes below | `engine.py` |
 | 6. Decide | Has it been long enough to be sure? | Votes over 30 s, then a countdown | `decision.py` |
 
-One look never decides anything. Before a lock is logged, there must be 60 seconds without input, at least 80% "nobody" votes in the last 30 seconds, and the same again during a 10-second countdown.
+One look never decides anything. Before the app decides it would lock, there must be 60 seconds without input, at least 80% "nobody" votes in the last 30 seconds, and the same again during a 10-second countdown.
 
 ### Votes
 
@@ -42,19 +42,19 @@ When in doubt it votes `unknown`, which never leads to a lock. This is on purpos
 | `ACTIVE` | Off | 10 s without input → `WATCHING` |
 | `WATCHING` | On | Nobody there → `COUNTDOWN`; clearly there for 2 min → `SETTLED`; can't tell for 1 min → `BLIND` |
 | `SETTLED` | 4 looks every 20 s | A check doesn't find you → `CHECKING` |
-| `CHECKING` | On | You're found → `WATCHING`; nobody there → `COUNTDOWN` |
-| `COUNTDOWN` | On | Still nobody after 10 s → logs `would_lock`, `AWAY`; someone seen → `CHECKING` |
+| `CHECKING` | On | You're found → `WATCHING`; nobody there → `COUNTDOWN`; can't tell for 1 min → `BLIND` |
+| `COUNTDOWN` | On | Still nobody after 10 s → `would_lock`, `AWAY`; someone seen, or not sure any more → `CHECKING` |
 | `AWAY` | Off | Input |
 | `BLIND` | A short check after 1 min, then less often, at most every 5 min | Someone is seen → `WATCHING`; nobody there → `CHECKING` |
 | `PAUSED`, `LOCKED` | Off | You resume, or unlock Windows |
 
-Any input returns it to `ACTIVE`.
+Any input returns it to `ACTIVE`, except from `PAUSED` and `LOCKED`.
 
 ## Learning what you look like
 
 Only used to tell you from an object when something is motionless.
 
-- **Learn me** collects 20 seconds of pictures, drops near-copies and keeps up to 20 as numbers. It refuses if you hardly moved, weren't clearly in view, or someone else was there.
+- **Learn me** collects 20 seconds of pictures, drops near-copies and keeps up to 20 as numbers, in memory only. It refuses if you hardly moved, weren't clearly in view, or someone else was there.
 - Likeness is the average similarity to the 3 closest samples, averaged over 3 seconds. 0.62 or more is you, below 0.58 is an object, and in between it can't tell.
 - Normal use never changes the samples. If you come back twice in a row looking unlike them, the app asks for a new **Learn me**, and until then treats still, unfamiliar things as "can't tell".
 - The two cameras have separate samples, because their pictures don't compare well. Learn me only teaches the camera that is in use.
@@ -67,9 +67,9 @@ Only used to tell you from an object when something is motionless.
 
 - **Test before use.** A device must load both models, give finite and plausible numbers for two made-up pictures, and give different embeddings for them. Otherwise the next one is tried.
 - **Crashes.** A driver can take the whole camera process down. The process reports which device it is about to try, so after a crash the tray app starts it again without that one. A device that worked at first is left out after 3 crashes in a row. When nothing is left, it starts again from the top.
-- **Pace.** The time per look decides the number of looks per second: at most 60% of the time is spent computing, between 1 and 3 looks, and at most 2 on the CPU. A device that needs more than 0.9 s per look is rejected.
-- **Slowing down.** The pace follows the speed of the last 15 looks, so a hot or busy laptop gets fewer looks. The menu says so when even 1 per second is too much.
-- **Voting.** All rules that count looks scale with the pace. Before this, anything below 1.5 looks per second silently never locked.
+- **Pace.** The time per look decides the number of looks per second: at most 60% of the time is spent computing (up to 90% to keep 1 look per second), between 1 and 3 looks, and at most 2 on the CPU. A device that needs more than 0.9 s per look is rejected.
+- **Slowing down.** The pace follows the speed of the last 15 looks, so a hot or busy laptop gets fewer looks. The menu says so when a look takes more than 1.6 s.
+- **Voting.** All rules that count looks scale with the pace. Before this, anything below 1.5 looks per second silently never got as far as `would_lock`.
 
 Time and processor use on a Core Ultra 7 265HX (2026-12-28). The likeness step is included, although it only runs when someone is in view:
 
@@ -89,6 +89,25 @@ Detection scores differed by at most 0.007 between the devices.
 - Windows converts the normal camera's pictures to NV12. If it can't, the app reads YUY2, BGRA, RGBA and greyscale itself.
 - The camera is opened in shared mode, so other apps can use it at the same time.
 
+## Data and privacy
+
+Logs are only written when `save_logs` is true. It is false in `config.toml` and true in `config-test.toml` (`pythonw app.py --test`).
+
+| Log | Holds | Kept |
+|---|---|---|
+| `events-<day>.jsonl` | States and decisions | 30 days (`keep_logs_days`) |
+| `trace-<day>.jsonl` | Numbers of every look | 7 days |
+
+With logs off, no events or per-look numbers go to disk. The menu hides **That was wrong**, **It missed me leaving** and **Today's report**, which need the log. The icon still turns purple when the app would have locked.
+
+`app.log` and `watcher-errors.log` record errors in either mode. Test mode keeps all its files in `data\test`, normal mode in `data`.
+
+Recordings are only made when you start one from the menu, and are deleted after 3 days (`keep_debug_days`). They are ordinary unencrypted files, readable by anything running under your account. Demo videos in `demo` stay until you delete them. Old logs and recordings of both modes are cleaned up at start and once a day.
+
+The app has no network code of its own. OpenVINO sends a usage report to Google Analytics whenever it is imported: event name, OpenVINO version, operating system, a random ID per user account and a usage count. `no_telemetry.py` sets `OPENVINO_TELEMETRY_OPTOUT=1` before OpenVINO is loaded, and `tests/test_privacy.py` checks that no report goes out.
+
+The app does not lock anything yet, so keep Windows' own lock timer on.
+
 ## Files
 
 | File | Contents |
@@ -103,6 +122,7 @@ Detection scores differed by at most 0.007 between the devices.
 | `identity_legacy.py` | Self-learning samples, off by default |
 | `presence.py` | Time since last input, Windows locked or not |
 | `settings.py`, `config*.toml` | Settings |
+| `no_telemetry.py` | Switches off OpenVINO's usage report |
 | `check.py`, `report.py`, `replay.py` | Tools, see the README |
 | `calibrate.py` | Compares detectors in different positions; needs an NPU and the nano and tiny YOLOX models |
 | `debug_video.py`, `footage.py`, `demo_video.py` | Recordings and demo videos |
@@ -151,6 +171,6 @@ All from one person, one laptop and one desk, on 2026-12-27, unless a date is gi
 ## Before it may really lock
 
 1. Fix problem 1 and find an answer to problem 2.
-2. Use it normally for a week, and mark mistakes from the menu.
+2. Set `save_logs = true` in `config.toml`, use it normally for a week, and mark mistakes from the menu.
 3. Check the logs: no "would lock" while you were there, and at least 90% of departures noticed within 90 seconds.
 4. Only then add locking, with a clear way to cancel it.
